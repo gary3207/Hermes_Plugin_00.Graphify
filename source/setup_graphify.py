@@ -109,6 +109,8 @@ def status(ctx, home=None):
     report['ownership_ledger_present'] = marker.is_file()
     report['global_graph_present'] = (Path(cfg['vault']) / 'Global/graphify-out/graph.json').is_file()
     report['last_run'] = ops.load(Path(cfg['runtime']) / 'last-run.json', None)
+    report['last_sync'] = ops.load(Path(cfg['runtime']) / 'last-sync.json', None)
+    report['sync_progress'] = ops.load(Path(cfg['runtime']) / 'sync-progress.json', None)
     return report
 
 

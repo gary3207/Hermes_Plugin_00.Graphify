@@ -73,6 +73,28 @@ def fingerprint(files):
     return digest.hexdigest()
 
 
+def file_hash(path):
+    with Path(path).open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def report_stage(cfg, stage, project_id=None):
+    info = cfg.get('_progress')
+    if info is None:
+        return
+    clock = time.perf_counter()
+    if 'stage' in info:
+        info['stages'].append({'stage': info['stage'], 'project_id': info['project_id'],
+                               'seconds': round(clock - info['_stage_started'], 3)})
+    info.update(stage=stage, project_id=project_id, updated_at=datetime.now(timezone.utc).isoformat(),
+                seconds=round(clock - info['_started'], 3), _stage_started=clock)
+    payload = {key: value for key, value in info.items() if not key.startswith('_')}
+    runtime = Path(cfg['runtime'])
+    publish(runtime / (info['operation'] + '-progress.json'), packed(payload))
+    if info['operation'] == 'sync' and info['status'] != 'running':
+        publish(runtime / 'last-sync.json', packed(payload))
+
+
 def publish(target, text, authored=False):
     target = Path(target)
     reject_links(target)
@@ -236,6 +258,8 @@ def failure_details(exc):
                        limit_bytes=exc.limit_bytes)
     elif isinstance(exc, subprocess.TimeoutExpired):
         details.update(error_code='EXTRACTION_TIMEOUT', timeout_seconds=exc.timeout)
+        if hasattr(exc, 'cleanup_confirmed'):
+            details['cleanup_confirmed'] = getattr(exc, 'cleanup_confirmed')
     elif str(exc) == 'Source changed during extraction; previous graph retained':
         details['error_code'] = 'SOURCE_CHANGED_DURING_EXTRACTION'
     elif str(exc) in {'INVALID_EXTRACT_TIMEOUT_SECONDS', 'INVALID_SOURCE_EXCLUSIONS'}:
@@ -252,13 +276,33 @@ def command(args, timeout=180, env=None):
     if Path(args[0]).suffix.lower() in {'.cmd', '.bat'} and any(
             c in '&|<>^%!"' or ord(c) < 32 for arg in args for c in arg):
         raise ValueError('UNSAFE_BATCH_ARGUMENT')
-    result = subprocess.run([str(a) for a in args], capture_output=True, text=True,
-                            encoding='utf-8', errors='replace', timeout=timeout, env=env,
-                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-    if result.returncode:
-        # Do not persist source text or credentials from an extractor traceback.
-        raise RuntimeError(Path(str(args[0])).name + ' exit ' + str(result.returncode))
-    return result.stdout
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding='utf-8', errors='replace', env=env, creationflags=flags) as process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if os.name == 'nt':
+                setattr(exc, 'cleanup_confirmed', False)
+                if process.poll() is None:
+                    try:
+                        cleanup = subprocess.run(
+                            [str(Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/taskkill.exe'),
+                             '/PID', str(process.pid), '/T', '/F'], capture_output=True, timeout=10,
+                            creationflags=flags)
+                        setattr(exc, 'cleanup_confirmed', cleanup.returncode == 0)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            process.kill()
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        if process.returncode:
+            # Do not persist source text or credentials from an extractor traceback.
+            raise RuntimeError(Path(str(args[0])).name + ' exit ' + str(process.returncode))
+        return stdout
 
 
 def discover(cfg):
@@ -331,6 +375,7 @@ def rebuild(cfg, project, previous, version):
     if type(timeout) is not int or timeout <= 0:
         raise ValueError('INVALID_EXTRACT_TIMEOUT_SECONDS')
     exclude_dirs = cfg.get('source_exclusions', {}).get(project['id'], ())
+    report_stage(cfg, 'scan_hash', project['id'])
     files = source_files(root, set(cfg['extensions']), exclude_dirs)
     source_present = (root / 'source').is_dir()
     if not source_present and (previous.get('files', 0)
@@ -342,12 +387,14 @@ def rebuild(cfg, project, previous, version):
     if previous.get('fingerprint') == current and previous.get('version') == version and destination.exists():
         actual = hashlib.sha256(destination.read_bytes()).hexdigest()
         if actual == previous.get('graph_hash'):
+            report_stage(cfg, 'project_current', project['id'])
             return {**previous, 'status': 'current'}, False
     cache.mkdir(parents=True, exist_ok=True)
     graph = {'nodes': [], 'edges': [], 'hyperedges': [], 'input_tokens': 0, 'output_tokens': 0}
     extract_seconds = 0
     if files:
-        # ponytail: rebuild only the changed project; native file-incremental staging if project size becomes a bottleneck.
+        # Native 0.9.77 caches caller import endpoints that go stale after callee deletion.
+        report_stage(cfg, 'stage_inputs', project['id'])
         with tempfile.TemporaryDirectory(prefix='build-', dir=cache) as tmp:
             staging = Path(tmp) / 'input'
             staging.mkdir()
@@ -366,6 +413,7 @@ def rebuild(cfg, project, previous, version):
                 target = staging / staged
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
+            report_stage(cfg, 'extract', project['id'])
             started = time.perf_counter()
             command([cfg['graphify'], 'extract', staging, '--out', Path(tmp) / 'output',
                      '--code-only', '--no-cluster', '--no-dedup', '--max-workers', '1'], timeout=timeout)
@@ -385,9 +433,11 @@ def rebuild(cfg, project, previous, version):
                     elif source in aliases and item.get('label') == Path(source).name:
                         item['label'] = Path(aliases[source]).name
             graph['extracted_sources'] = [str(path) for path in files.values()]
+    report_stage(cfg, 'verify_source', project['id'])
     if (fingerprint(source_files(root, set(cfg['extensions']), exclude_dirs)) != current
             or (source_present and not (root / 'source').is_dir())):
         raise RuntimeError('Source changed during extraction; previous graph retained')
+    report_stage(cfg, 'publish_project', project['id'])
     # Raw AST output names external imports without creating their nodes. Preserve those
     # extracted references explicitly; do not pretend their implementation was indexed.
     ids = {str(n['id']) for n in graph['nodes']}
@@ -440,28 +490,47 @@ def project_notes(cfg, project, meta):
 
 
 def global_graph(cfg, projects, state):
-    graphs = {}
+    raw = {}
+    inputs = []
     for project in projects:
         path = graph_path(cfg, project)
         data = path.read_bytes() if path.is_file() else None
+        digest = hashlib.sha256(data).hexdigest() if data is not None else None
         if cfg.get('managed_output'):
             relative = path.relative_to(Path(cfg['vault'])).as_posix()
             expected = cfg['_owner']['files'].get(relative)
             if expected is not None and not path.is_file():
                 raise ValueError('OWNED_PROJECT_GRAPH_UNAVAILABLE')
-            if data is not None and (expected is None or
-                    hashlib.sha256(data).hexdigest() != expected):
+            if data is not None and (expected is None or digest != expected):
                 raise ValueError('UNOWNED_OR_EDITED_PROJECT_GRAPH_PRESERVED')
         if data is not None:
-            graphs[project['id']] = json.loads(data.decode('utf-8-sig'))
-    merged = merge_graphs(projects, graphs)
+            raw[project['id']] = data
+        inputs.append({key: project[key] for key in ('id', 'name', 'path')} | {'graph_hash': digest})
+    signature = hashlib.sha256(packed({'format': 1, 'projects': inputs}).encode()).hexdigest()
     target = Path(cfg['vault']) / 'Global/graphify-out/graph.json'
-    data = graph_payload(merged)
-    changed = vault_publish(cfg, target, data)
-    counts = {'projects': len(projects), 'nodes': len(merged['nodes']), 'edges': len(merged['links']),
-              'indexed_projects': len(graphs), 'nonempty_projects': sum(bool(g.get('nodes')) for g in graphs.values()),
-              'graph_bytes': len(data)}
-    manifest = {**counts, 'graph_hash': hashlib.sha256(target.read_bytes()).hexdigest(),
+    safe_vault_path(cfg['vault'], target)
+    digest = file_hash(target) if target.is_file() else None
+    counts = state.get('global_counts', {})
+    count_keys = ('projects', 'nodes', 'edges', 'indexed_projects', 'nonempty_projects', 'graph_bytes')
+    cached = (signature == state.get('global_signature') and digest is not None
+              and digest == state.get('global_graph_hash') and isinstance(counts, dict)
+              and all(type(counts.get(key)) is int and counts[key] >= 0 for key in count_keys)
+              and counts['projects'] == len(projects) and counts['indexed_projects'] == len(raw)
+              and counts['graph_bytes'] == target.stat().st_size <= MAX_GRAPH_BYTES)
+    if cfg.get('managed_output'):
+        relative = target.relative_to(Path(cfg['vault'])).as_posix()
+        cached = cached and cfg['_owner']['files'].get(relative) == digest
+    changed = False
+    if not cached:
+        graphs = {pid: json.loads(data.decode('utf-8-sig')) for pid, data in raw.items()}
+        merged = merge_graphs(projects, graphs)
+        data = graph_payload(merged)
+        changed = vault_publish(cfg, target, data)
+        digest = hashlib.sha256(data).hexdigest()
+        counts = {'projects': len(projects), 'nodes': len(merged['nodes']), 'edges': len(merged['links']),
+                  'indexed_projects': len(graphs), 'nonempty_projects': sum(bool(g.get('nodes')) for g in graphs.values()),
+                  'graph_bytes': len(data)}
+    manifest = {**counts, 'graph_hash': digest,
                 'projects': [{**p, **state.get('projects', {}).get(p['id'], {})} for p in projects],
                 'cross_project_policy': 'namespace-preserved union; same names do not imply dependency'}
     vault_publish(cfg, target.parent.parent / 'manifest.json', packed(manifest))
@@ -471,6 +540,7 @@ def global_graph(cfg, projects, state):
               + '프로젝트별 namespace, 관계 방향, 동일 노드 사이의 여러 관계를 보존합니다.\n'
               + '이름이 같다는 이유로 프로젝트 간 의존 관계를 만들어내지 않습니다. 원본과 테스트로 확인하세요.\n')
     vault_publish(cfg, target.parent / 'GRAPH_REPORT.md', report)
+    state.update(global_signature=signature, global_graph_hash=digest, global_counts=counts)
     return counts, changed
 
 
@@ -489,6 +559,10 @@ def run(cfg, discovery_only=False, selected=None, provision=False):
 
     state: dict = load(runtime / 'state.json', (owner or {}).get('state',
                               {'projects': {}, 'profiles': {}, 'deployment': {}}))
+    cfg['_progress'] = {'run_id': os.urandom(12).hex(), 'operation': 'discover' if discovery_only else 'sync',
+                        'status': 'running', 'started_at': datetime.now(timezone.utc).isoformat(),
+                        'stages': [], '_started': started}
+    report_stage(cfg, 'discover')
     projects = discover(cfg)
     by_path = {p['path'].casefold(): p for p in projects}
     for p in state.get('manual_projects', []):
@@ -507,7 +581,8 @@ def run(cfg, discovery_only=False, selected=None, provision=False):
     for project in projects:
         project_id(project)
     runtime.mkdir(parents=True, exist_ok=True)
-    result: dict = {'indexed': 0, 'errors': [], 'profiles': {}, 'projects': len(projects)}
+    result: dict = {'indexed': 0, 'errors': [], 'profiles': {}, 'projects': len(projects),
+                    'run_id': cfg['_progress']['run_id']}
 
     if not discovery_only:
         try:
@@ -528,6 +603,8 @@ def run(cfg, discovery_only=False, selected=None, provision=False):
                                                    'error_type': type(exc).__name__}
                 result['errors'].append(project['id'] + ': ' + type(exc).__name__)
                 result.setdefault('error_details', {})[project['id']] = failure_details(exc)
+                report_stage(cfg, 'project_failed', project['id'])
+    report_stage(cfg, 'project_notes')
     for project in projects:
         project_notes(cfg, project, state['projects'].get(project['id'], {}))
     prefix = cfg.get('link_prefix', 'Graphify')
@@ -539,17 +616,10 @@ def run(cfg, discovery_only=False, selected=None, provision=False):
         meta = state['projects'].get(p['id'], {})
         index += f"| {p['name']} | `{p['path']}` | {meta.get('status', 'not-indexed')} | [[{prefix}/Projects/{p['id']}/00_Project]] |\n"
     vault_publish(cfg, Path(cfg['vault']) / '00_Index.md', index)
-    signature = hashlib.sha256(packed([{'id': p['id'], 'path': p['path'],
-                          'graph': state['projects'].get(p['id'], {}).get('graph_hash'),
-                          'fingerprint': state['projects'].get(p['id'], {}).get('fingerprint'),
-                          'status': state['projects'].get(p['id'], {}).get('status')} for p in projects]).encode()).hexdigest()
-    target = Path(cfg['vault']) / 'Global/graphify-out/graph.json'
+    report_stage(cfg, 'merge_global')
     try:
         # Validate every input even when only another project (or no source) changed.
         result['global'], result['global_changed'] = global_graph(cfg, projects, state)
-        state['global_signature'] = signature
-        state['global_graph_hash'] = hashlib.sha256(target.read_bytes()).hexdigest()
-        state['global_counts'] = result['global']
     except Exception as exc:
         result['errors'].append('Global graph: ' + type(exc).__name__)
         result.setdefault('error_details', {})['Global graph'] = failure_details(exc)
@@ -561,6 +631,9 @@ def run(cfg, discovery_only=False, selected=None, provision=False):
         publish(Path(cfg['vault']) / '.graphify-owner.json', packed(owner))
     result['seconds'] = round(time.perf_counter() - started, 3)
     publish(runtime / 'last-run.json', packed(result))
+    cfg['_progress'].update(status='failed' if result['errors'] else 'success', result=result)
+    report_stage(cfg, 'complete')
+    cfg.pop('_progress')
     return result
 
 

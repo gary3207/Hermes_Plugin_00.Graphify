@@ -32,6 +32,29 @@ class Context:
 
 
 class PluginTests(unittest.TestCase):
+    def test_cached_union_preserves_edited_managed_graph_manifest_and_report(self):
+        import graphify_ops as ops
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        for relative in ('Global/graphify-out/graph.json', 'Global/manifest.json',
+                         'Global/graphify-out/GRAPH_REPORT.md'):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory(dir=work) as tmp:
+                root = Path(tmp)
+                cfg = {'vault': str(root / 'vault'), 'managed_output': True}
+                ops.prepare_owned(cfg)
+                state = {'projects': {}}
+                ops.global_graph(cfg, [], state)
+                before = dict(state)
+                ledger = dict(cfg['_owner']['files'])
+                target = root / 'vault' / relative
+                edited = target.read_bytes() + b' user edit'
+                target.write_bytes(edited)
+                with self.assertRaisesRegex(ValueError, 'EDITED_GENERATED_FILE_PRESERVED'):
+                    ops.global_graph(cfg, [], state)
+                self.assertEqual(target.read_bytes(), edited)
+                self.assertEqual(cfg['_owner']['files'], ledger)
+                self.assertEqual(state, before)
+
     def test_configured_forwards_profile_local_sync_controls_without_writes(self):
         service = self.service()
         work = Path(__file__).parent / 'test-work'

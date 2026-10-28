@@ -1,6 +1,6 @@
 # Hermes_Plugin_00.Graphify
 
-Source distribution of the `graphify-context` Hermes plugin, version **0.2.1**.
+Source distribution of the `graphify-context` Hermes plugin, version **0.2.2**.
 It connects project code graphs and a namespace-preserving global graph to an
 Obsidian Vault. Obsidian does not need to be running. The initial source boundary
 is each project's `source/` directory; arbitrary `src/` or `lib/` layouts are not
@@ -167,6 +167,46 @@ release does not add sharding or silently raise the reader limit.
 not persist raw exception arguments or extractor output. The existing source-change
 and ownership protections remain in effect. `discover` does not scan current source,
 so its success alone cannot establish source freshness.
+
+### Whole-command budgets and timeout cleanup
+
+The extraction limit does not cover scanning, staging, final source verification
+or global publication. An enclosing tool/batch timeout must cover all those phases:
+do not wrap a 600-second extractor in a fixed 90- or 360-second command timeout.
+When the total budget exceeds the terminal's foreground ceiling, use its tracked
+background execution and inspect the saved completion result; do not repeatedly
+restart the same still-running operation. Raising only the extraction limit cannot
+fix a shorter outer deadline.
+
+On Windows, an internal command timeout attempts to stop that command's process
+tree before returning `EXTRACTION_TIMEOUT`; `cleanup_confirmed` records whether
+Windows accepted the tree cleanup. This does not guarantee cleanup if an external
+tool forcibly kills the entire operator. Check owned processes and the existing
+lock before retrying after an interrupted outer invocation.
+
+### Bounded stage receipts and verified global reuse
+
+Runtime data retains `sync-progress.json` and the last completed `last-sync.json`
+separately from discovery's `discover-progress.json` and legacy `last-run.json`.
+Stage transitions record a run ID, project ID, timing and fixed error metadata;
+source text, arbitrary exception messages and extractor output are not persisted.
+A later successful discovery does not overwrite the last Sync receipt. A running
+receipt without completion is unconfirmed, not proof of an alive or failed worker.
+`hermes graphify status` exposes these receipts without scanning source.
+
+Unchanged integrated inputs skip JSON parsing, graph merging and serialization
+only after checking actual project/global hashes, boundaries, ownership and the
+current size limit. Project identity/name/path/order and the merge format are part
+of the signature. Manifests/reports still reflect current metadata, and damaged
+legacy output is rebuilt. This is not a timestamp-only cache and does not skip
+source fingerprint checks for the selected project.
+
+Native AST-cache reuse is deliberately not enabled. A Graphify 0.9.77 fixture
+showed a cached caller retaining an obsolete import endpoint after its callee was
+deleted. Changed projects therefore still use a fresh, full-corpus, single-worker
+code-only extraction. This release does not claim incremental-cache or parallel
+extraction speedups; edit/add/delete/import, `.pyw` and long-path checks protect the
+fresh-output fallback.
 
 ## Regression checks and maintainer packaging
 

@@ -1,6 +1,10 @@
 """Bounded extraction and readable publication; no live Profile writes."""
 import tempfile
 import unittest
+import os
+import subprocess
+import sys
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +12,90 @@ import graphify_ops as ops
 
 
 class SyncSafetyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('graphify'), 'native Graphify is required')
+    def test_fresh_native_output_preserves_edit_add_delete_import_resolution(self):
+        with tempfile.TemporaryDirectory(prefix='ast-', dir=ops.io_path(tempfile.gettempdir())) as tmp:
+            root = Path(tmp[4:] if os.name == 'nt' else tmp)
+            (root / 'source').mkdir()
+            caller = root / 'source/caller.py'
+            caller.write_text('from callee import target\nfrom added import fresh\n'
+                              'def caller(): return target() + fresh()\n')
+            callee = root / 'source/callee.py'
+            callee.write_text('def target(): return 1\n')
+            (root / 'source/window.pyw').write_text('def window(): return 2\n')
+            relative = '/'.join(['nested_' + 'x' * 35] * 6 + ['long.py'])
+            long_path = ops.io_path(root / 'source' / relative)
+            long_path.parent.mkdir(parents=True)
+            long_path.write_text('def long_example(): return 3\n')
+            cfg = {'vault': str(root / 'vault'), 'runtime': str(root / 'runtime'),
+                   'extensions': ['.py', '.pyw'], 'graphify': shutil.which('graphify')}
+            project = {'id': 'p', 'name': 'fixture', 'path': str(root)}
+            command = ops.command
+            observed = []
+
+            def fresh_extract(argv, **kwargs):
+                if argv[1] == 'extract':
+                    output = Path(argv[argv.index('--out') + 1]) / 'graphify-out'
+                    self.assertFalse(output.exists(), 'Unaccepted native state was reused')
+                    observed.append(True)
+                return command(argv, **kwargs)
+
+            with patch.object(ops, 'command', side_effect=fresh_extract):
+                for phase in ('initial', 'edit-callee', 'add-file', 'delete-callee'):
+                    if phase == 'edit-callee':
+                        callee.write_text('def renamed(): return 5\n')
+                    elif phase == 'add-file':
+                        (root / 'source/added.py').write_text('def fresh(): return 7\n')
+                    elif phase == 'delete-callee':
+                        callee.unlink()
+                    meta, _ = ops.rebuild(cfg, project, {}, 'fixture')
+                    graph = ops.load(ops.graph_path(cfg, project), {})
+                    self.assertTrue(any(n.get('source_file') == 'window.pyw' and n.get('label') == 'window()'
+                                        for n in graph['nodes']))
+                    self.assertTrue(any(n.get('source_file') == relative and n.get('label') == 'long_example()'
+                                        for n in graph['nodes']))
+                    if phase in ('add-file', 'delete-callee'):
+                        labels = {n['id']: n.get('label') for n in graph['nodes']}
+                        self.assertTrue(any(labels.get(e['source']) == 'caller()' and labels.get(e['target']) == 'fresh()'
+                                            and e.get('relation') == 'calls' for e in graph['edges']))
+                    if phase != 'initial':
+                        self.assertFalse(any(n.get('label') == 'target()' for n in graph['nodes']))
+                    if phase == 'delete-callee':
+                        self.assertFalse(any(n.get('source_file') == 'callee.py' for n in graph['nodes']))
+                        self.assertTrue(any(e.get('relation') == 'imports_from' and e['target'] == 'callee'
+                                            for e in graph['edges']))
+                self.assertEqual(len(observed), 4)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process-tree timeout cleanup')
+    def test_timeout_stops_owned_child_process(self):
+        import csv
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            pid_file = root / 'child.pid'
+            script = root / 'spawn.py'
+            script.write_text(
+                'import subprocess,sys,time\nfrom pathlib import Path\n'
+                'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"],'
+                'stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+                'Path(sys.argv[1]).write_text(str(child.pid))\ntime.sleep(60)\n')
+            child_pid = None
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    ops.command([sys.executable, script, pid_file], timeout=2)
+                child_pid = int(pid_file.read_text())
+                listing = subprocess.check_output(
+                    ['tasklist', '/FI', 'PID eq ' + str(child_pid), '/FO', 'CSV', '/NH'], text=True)
+                self.assertFalse(any(len(row) > 1 and row[1] == str(child_pid)
+                                     for row in csv.reader(listing.splitlines())),
+                                 'Timed-out command left its owned child running')
+            finally:
+                if child_pid is None and pid_file.exists():
+                    child_pid = int(pid_file.read_text())
+                if child_pid is not None:
+                    subprocess.run(['taskkill', '/PID', str(child_pid), '/T', '/F'], capture_output=True)
+
     def test_invalid_exclusion_values_cannot_replace_existing_outputs(self):
         work = Path(__file__).parent / 'test-work'
         work.mkdir(exist_ok=True)
@@ -104,6 +192,16 @@ class SyncSafetyTests(unittest.TestCase):
                 self.assertEqual([p.read_bytes() for p in paths], before)
                 with patch.object(ops, 'command', side_effect=ops.subprocess.TimeoutExpired(['fixture'], 300)):
                     with self.assertRaises(ops.subprocess.TimeoutExpired):
+                        ops.rebuild(cfg, project, meta, 'fixture')
+                self.assertEqual([p.read_bytes() for p in paths], before)
+                def changed_during_extraction(argv, **kwargs):
+                    result = extract(argv, **kwargs)
+                    if argv[1] == 'extract':
+                        code.write_text('def example(): return 3\n')
+                    return result
+
+                with patch.object(ops, 'command', side_effect=changed_during_extraction):
+                    with self.assertRaisesRegex(RuntimeError, 'Source changed during extraction'):
                         ops.rebuild(cfg, project, meta, 'fixture')
                 self.assertEqual([p.read_bytes() for p in paths], before)
 

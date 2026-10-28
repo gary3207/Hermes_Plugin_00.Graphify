@@ -297,6 +297,101 @@ class CacheTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_union_cache_rechecks_inputs_identity_and_current_size_limit(self):
+        import graphify_ops as ops
+        from unittest.mock import patch
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            cfg = {'vault': str(root / 'vault')}
+            projects = [{'id': 'p', 'name': 'First', 'path': str(root / 'Project')}]
+            state = {'projects': {}}
+            path = ops.graph_path(cfg, projects[0])
+            ops.publish(path, ops.packed({'nodes': [{'id': 'a', 'label': 'a()'}], 'edges': []}))
+            ops.global_graph(cfg, projects, state)
+            mutations = (
+                lambda: projects[0].update(name='Renamed'),
+                lambda: projects[0].update(path=str(root / 'Moved')),
+                lambda: ops.publish(path, ops.packed({'nodes': [{'id': 'b', 'label': 'b()'}], 'edges': []})),
+                lambda: projects.append({'id': 'empty', 'name': 'Empty', 'path': str(root / 'Empty')}),
+                path.unlink,
+                lambda: state.pop('global_counts'),
+            )
+            for mutate in mutations:
+                mutate()
+                with patch.object(ops, 'merge_graphs', wraps=ops.merge_graphs) as merge:
+                    ops.global_graph(cfg, projects, state)
+                merge.assert_called_once()
+            target = root / 'vault/Global/graphify-out/graph.json'
+            before = target.read_bytes()
+            signature = state['global_signature']
+            with patch.object(ops, 'MAX_GRAPH_BYTES', 1):
+                with self.assertRaises(ops.GraphTooLargeError):
+                    ops.global_graph(cfg, projects, state)
+            self.assertEqual(target.read_bytes(), before)
+            self.assertEqual(state['global_signature'], signature)
+
+    def test_sync_stage_receipt_survives_later_discovery_without_raw_errors(self):
+        import graphify_ops as ops
+        from unittest.mock import patch
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            project = {'id': 'p', 'name': 'Fixture', 'path': str(root), 'origin': 'fixture'}
+            cfg = {'vault': str(root / 'vault'), 'runtime': str(root / 'runtime'),
+                   'base_home': str(root / 'home'), 'project_roots': [], 'graphify': 'fixture'}
+            with patch.object(ops, 'discover', return_value=[project]), \
+                    patch.object(ops, 'command', return_value='fixture'), \
+                    patch.object(ops, 'rebuild', side_effect=ops.subprocess.TimeoutExpired(
+                        ['sensitive-argument'], 600, output='private stderr')):
+                result = ops.run(cfg, selected=str(root))
+            receipt = Path(cfg['runtime']) / 'last-sync.json'
+            self.assertTrue(receipt.is_file(), 'Sync result was not retained separately')
+            saved = receipt.read_bytes()
+            info = ops.load(receipt, {})
+            self.assertEqual(info['status'], 'failed')
+            self.assertEqual(info['result']['error_details']['p']['error_code'], 'EXTRACTION_TIMEOUT')
+            self.assertTrue(info['stages'])
+            self.assertTrue(all(stage['seconds'] >= 0 for stage in info['stages']))
+            self.assertEqual(info['run_id'], result['run_id'])
+            self.assertNotIn('sensitive-argument', saved.decode())
+            self.assertNotIn('private stderr', saved.decode())
+            with patch.object(ops, 'discover', return_value=[project]):
+                ops.run(cfg, discovery_only=True)
+            self.assertEqual(receipt.read_bytes(), saved)
+            progress = ops.load(Path(cfg['runtime']) / 'sync-progress.json', {})
+            self.assertEqual(progress['status'], 'failed')
+            self.assertEqual(progress['run_id'], info['run_id'])
+
+    def test_unchanged_union_skips_merge_and_refreshes_metadata(self):
+        import graphify_ops as ops
+        from unittest.mock import patch
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            cfg = {'vault': str(root / 'vault')}
+            project = {'id': 'p', 'name': 'First', 'path': str(root / 'Project')}
+            state = {'projects': {'p': {'fingerprint': 'before', 'status': 'current'}}}
+            ops.publish(ops.graph_path(cfg, project), ops.packed(
+                {'nodes': [{'id': 'example', 'label': 'example()'}], 'edges': []}))
+            counts, _ = ops.global_graph(cfg, [project], state)
+            target = root / 'vault/Global/graphify-out/graph.json'
+            before = (target.read_bytes(), target.stat().st_mtime_ns)
+            state['projects']['p']['fingerprint'] = 'after'
+            state['projects']['p']['status'] = 'stale'
+            with patch.object(ops, 'merge_graphs', side_effect=AssertionError('unnecessary merge')), \
+                    patch.object(ops, 'graph_payload', side_effect=AssertionError('unnecessary serialization')):
+                repeated, changed = ops.global_graph(cfg, [project], state)
+            self.assertFalse(changed)
+            self.assertEqual(counts, repeated)
+            self.assertEqual(before, (target.read_bytes(), target.stat().st_mtime_ns))
+            manifest = ops.load(root / 'vault/Global/manifest.json', {})
+            self.assertEqual(manifest['projects'][0]['fingerprint'], 'after')
+            self.assertEqual(manifest['projects'][0]['status'], 'stale')
+
     def test_unchanged_sync_repairs_damaged_integrated_graph(self):
         import graphify_ops as ops
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:

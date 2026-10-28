@@ -1,7 +1,7 @@
 ---
 name: graphify-context
 description: Use when changing code. Find reuse and impact first.
-version: 0.2.1
+version: 0.2.2
 license: MIT
 platforms: [windows]
 ---
@@ -19,6 +19,7 @@ This Plugin is current-Profile-only. No scheduler, watcher, automatic Profile de
 ## Code workflow
 
 - If freshness is uncertain, run `hermes graphify sync --project "<actual-project-root>"` once before substantive work.
+- Budget the enclosing invocation for scan, staging, extraction, final verification and global publication. Resolve the configured project extraction limit first; never wrap a 600-second extractor in a fixed 90/360-second command. Use tracked background execution when the whole budget exceeds the tool's foreground ceiling, and read its completion instead of starting a duplicate writer.
 - Search all projects for existing equivalents: `hermes graphify query "<feature>"`.
 - Trace the real project: `hermes graphify explain "<symbol>" --project "<actual-project-root>"` and `hermes graphify affected "<symbol>" --project "<actual-project-root>"`.
 - Read relevant original definitions and ALL callers. Similar names are candidates, not equivalent behavior; AST extraction can miss dynamic dependencies.
@@ -39,5 +40,8 @@ This Plugin is current-Profile-only. No scheduler, watcher, automatic Profile de
 - Confirm a generated copy's producer before narrowing coverage. Keep maintained tests/worktrees and verify retained paths match extracted sources. Source exclusions never imply permission to delete files.
 - Each project/global output is checked against the native512MiB UTF-8 read limit before publication. A rejected output retains its last graph; project/global writes are separate, so inspect the complete errors and an actual global query. Longer timeouts or splitting then recombining do not resolve final-size limits.
 - Use `error_details` and new metadata `extract_seconds`, `extract_timeout_seconds`, `graph_bytes` to distinguish timeout, size and source-change failures without persisting raw extractor output. Discovery-only success never proves current source freshness.
+- Read `last-sync.json` and `sync-progress.json` separately from discovery/last-run results. Stage timing is recorded at transitions only; a running receipt without completion is unconfirmed. Windows internal command timeouts report `cleanup_confirmed`; external operator termination does not guarantee descendant cleanup. Check owned process/lock state before retrying.
+- Unchanged global inputs can skip parse/merge/serialization, but actual input/output hashes, ownership and size checks still run. Metadata-only changes still update manifests; a fast path is not proof that current source was indexed.
+- Keep changed-project extraction fresh and single-worker: native 0.9.77 AST-cache replay retained a stale caller import endpoint after callee deletion in the equivalence fixture. Do not enable native cache replay, changed-files-only extraction or parallelism merely to bypass a timeout.
 - Preserve `.graphify-owner.json` with the Vault for same-destination reinstall. Never delete/edit the ledger to bypass ownership conflicts. A manual edit to generated output fails closed; authored Architecture/Reuse is preserved.
 - Same-machine multiple manually installed Profiles can reference one destination. Multi-PC concurrent writing through cloud sync is not supported; use one writer or separate output folders.

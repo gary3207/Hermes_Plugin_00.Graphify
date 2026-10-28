@@ -11,13 +11,19 @@ import graphify_ops as ops
 class SourceExclusionTests(unittest.TestCase):
     def test_kanban_generated_homes_are_excluded_without_dropping_maintained_worktrees(self):
         rules = ['jm-check/jm-*', 'jm-check/fresh-*', 'jm-check/ctrl-*',
-                 'test-sandboxes/tmp*', 'pc-20261023']
+                 'test-sandboxes/tmp*', 'pc-20261023',
+                 'worktrees/*/source/test-sandboxes/tmp*',
+                 'worktrees/*/source/scheduled_jobs_plugin/test-sandboxes',
+                 'publication-pause-20261026/snapshots/*/source/scheduled-jobs/test-sandboxes']
 
         kept = ['test_job_manager.py', 'jm-check/helper.py', 'jm-check/jm-maintained.py',
                 'jm-check/other-code/maintained.py', 'test-sandboxes/helpers.py',
                 'worktrees/runtime-compat-20261023/source/nativecheck_from_index.py',
                 'worktrees/job-manager-runtime-20261023/source/test_job_manager.py',
-                'other/test-sandboxes/tmp-one/maintained.py']
+                'other/test-sandboxes/tmp-one/maintained.py',
+                'worktrees/runtime-compat-20261023/source/test-sandboxes/direct-engine-probe/probe.py',
+                'worktrees/example/source/test-sandboxes/helper.py',
+                'publication-pause-20261026/snapshots/example/source/scheduled-jobs/test_scheduled_jobs.py']
         generated = [rule.replace('*', 'one') + '/nested/generated.py' for rule in rules]
         work = Path(__file__).parent / 'test-work'
         work.mkdir(exist_ok=True)
@@ -28,6 +34,21 @@ class SourceExclusionTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('def example(): return 1\n')
             self.assertEqual(set(ops.source_files(root, {'.py'}, rules)), set(kept))
+            self.assertEqual(set(ops.source_files(root, {'.py'})), set(kept + generated))
+
+    def test_reinstall_dependency_exclusion_preserves_helpers_and_other_projects(self):
+        work = Path(__file__).parent / 'test-work'
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            kept = ['plugin/source/example.py', 'worktrees/review/source/test_example.py',
+                    'test-remote-20261016/verify.py', 'test-remote-20261016/plugins/helper.py']
+            generated = ['test-remote-20261016/installs/generation/Lib/dependency.py']
+            for relative in kept + generated:
+                path = root / 'source' / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('def example(): return 1\n')
+            self.assertEqual(set(ops.source_files(root, {'.py'}, ['test-remote-20261016/installs'])), set(kept))
             self.assertEqual(set(ops.source_files(root, {'.py'})), set(kept + generated))
 
     def test_generated_directories_are_project_scoped_and_do_not_stale_cache(self):
