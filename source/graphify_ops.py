@@ -6,7 +6,7 @@ import os
 
 SKIP_DIRS = {'.git', '.venv', 'venv', 'node_modules', 'vendor', '__pycache__',
              '.graphify-cache', 'test-work', 'runtime', 'cache', 'dist', 'build'}
-# Native Graphify 0.9.77's default reader limit, not an extraction target.
+# Native Graphify's default reader limit (unchanged 0.9.77 -> 0.9.121), not an extraction target.
 MAX_GRAPH_BYTES = 536_870_912
 
 
@@ -393,7 +393,7 @@ def rebuild(cfg, project, previous, version):
     graph = {'nodes': [], 'edges': [], 'hyperedges': [], 'input_tokens': 0, 'output_tokens': 0}
     extract_seconds = 0
     if files:
-        # Native 0.9.77 caches caller import endpoints that go stale after callee deletion.
+        # Native 0.9.77 (observed) caches caller import endpoints that go stale after callee deletion.
         report_stage(cfg, 'stage_inputs', project['id'])
         with tempfile.TemporaryDirectory(prefix='build-', dir=cache) as tmp:
             staging = Path(tmp) / 'input'

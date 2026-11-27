@@ -9,7 +9,7 @@ else:
     import graphify_ops as ops
 
 PLUGIN = 'graphify-context'
-GRAPHIFY_VERSION = '0.9.77'
+GRAPHIFY_VERSION = '0.9.121'
 EXTENSIONS = ['.py', '.pyw', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs',
               '.cjs', '.go', '.rs', '.java', '.cpp', '.cc', '.cxx', '.c', '.h',
               '.hpp', '.cs', '.rb', '.swift', '.kt', '.kts', '.scala', '.php',
@@ -62,7 +62,7 @@ def graphify_executable(home):
                     return str(path.resolve())
             except (OSError, RuntimeError):
                 continue
-    raise RuntimeError('GRAPHIFY_0_9_77_NOT_FOUND_USE_INSTALL_GRAPHIFY')
+    raise RuntimeError('GRAPHIFY_' + GRAPHIFY_VERSION.replace('.', '_') + '_NOT_FOUND_USE_INSTALL_GRAPHIFY')
 
 
 def configuration(location, home):

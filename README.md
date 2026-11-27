@@ -1,6 +1,6 @@
 # Hermes_Plugin_00.Graphify
 
-Source distribution of the `graphify-context` Hermes plugin, version **0.2.2**.
+Source distribution of the `graphify-context` Hermes plugin, version **0.2.3**.
 It connects project code graphs and a namespace-preserving global graph to an
 Obsidian Vault. Obsidian does not need to be running. The initial source boundary
 is each project's `source/` directory; arbitrary `src/` or `lib/` layouts are not
@@ -10,12 +10,13 @@ promised by this release.
 
 - Hermes with native plugin installation and plugin CLI command support.
 - Python for the portable bootstrap and offline tests; Git for native installation.
-- `uv` and the external CLI dependency `graphifyy==0.9.77`. Keep this dependency
+- `uv` and the external CLI dependency `graphifyy==0.9.121`. Keep this dependency
   isolated with `uv tool`; do not run raw `pip` into the Hermes environment.
 - An existing Obsidian Vault and a relative Graphify folder within it.
 
-Windows is the initial tested target. Same-host isolated-home checks are not
-fresh-OS installation certification; other operating systems are not yet certified.
+Windows is the initial tested target; macOS (Apple Silicon, Graphify 0.9.121) passes
+the offline/integration suite. Same-host isolated-home checks are not fresh-OS
+installation certification; other operating systems are not yet certified.
 There is no new MCP server, scheduler, watcher, automatic other-Profile deployment,
 or Hermes Core/Desktop/Gateway source modification. Graphs are advisory caches,
 not a requirement to permit editing code. Graph labels and absolute source paths
@@ -155,7 +156,7 @@ Newly extracted project metadata records `extract_timeout_seconds`, actual
 metadata without re-extraction. Timeout changes do not make extraction faster.
 
 Before publishing either a project graph or the merged global graph, the operator
-checks Graphify 0.9.77's default **536,870,912-byte (512-MiB)** reader limit. An
+checks Graphify's default (0.9.77 and 0.9.121) **536,870,912-byte (512-MiB)** reader limit. An
 oversized result raises `GRAPH_TOO_LARGE` and retains that output's previous graph
 and metadata. Project and global publication are separate, not one transaction:
 check the entire result's `errors` and actual global queries before claiming full
@@ -219,7 +220,7 @@ cd ..
 ```
 
 Tests are stdlib `unittest`; fixture data is created under `source/`. Packaging tests
-are offline. Plugin/operations integration tests require the Graphify 0.9.77 CLI
+are offline. Plugin/operations integration tests require the Graphify 0.9.121 CLI
 already available on PATH, but do not make LLM calls. These checks do not require
 private GitHub credentials and do not certify a fresh machine.
 Do not substitute private live configuration when running downloaded-source tests.

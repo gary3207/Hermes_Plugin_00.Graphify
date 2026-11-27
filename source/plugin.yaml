@@ -1,14 +1,14 @@
 manifest_version: 2
 api_version: 1
 name: graphify-context
-version: 0.2.2
+version: 0.2.3
 description: Portable Graphify code reuse and impact context; current Profile only.
 author: gary3207
 license: MIT
 kind: standalone
 provides_tools: []
 provides_hooks: []
-platforms: [windows]
+platforms: [windows, macos]
 tags: [graphify, obsidian, code, reuse, impact]
 config_schema:
   vault_path:

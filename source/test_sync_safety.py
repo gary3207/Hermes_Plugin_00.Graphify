@@ -15,7 +15,8 @@ class SyncSafetyTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('graphify'), 'native Graphify is required')
     def test_fresh_native_output_preserves_edit_add_delete_import_resolution(self):
         with tempfile.TemporaryDirectory(prefix='ast-', dir=ops.io_path(tempfile.gettempdir())) as tmp:
-            root = Path(tmp[4:] if os.name == 'nt' else tmp)
+            # macOS temp dirs live under the /var -> /private/var symlink, which reject_links refuses.
+            root = Path(tmp[4:]) if os.name == 'nt' else Path(tmp).resolve()
             (root / 'source').mkdir()
             caller = root / 'source/caller.py'
             caller.write_text('from callee import target\nfrom added import fresh\n'

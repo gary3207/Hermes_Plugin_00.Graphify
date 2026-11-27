@@ -20,7 +20,7 @@ The public repository is `gary3207/Hermes_Plugin_00.Graphify`. Private forks req
 2. Install `hermes plugins install gary3207/Hermes_Plugin_00.Graphify/source --ref <exact-SHA>` in the intended Profile. Honor capability/dependency consent. Never bypass native scanning.
 3. If not explicitly disabled by the user, enable with `hermes plugins enable graphify-context --no-allow-tool-override`. Do not silently override explicit disablement.
 4. Verify fresh CLI discovery and Plugin version with `hermes plugins list --plain --no-bundled` and `hermes graphify --help`.
-5. Run `hermes graphify setup --vault "<Vault>" --folder "<relative-folder>"`. If Graphify 0.9.77 is absent, obtain consent and add `--install-graphify`; it uses an isolated uv tool environment, not raw pip in the Hermes environment.
+5. Run `hermes graphify setup --vault "<Vault>" --folder "<relative-folder>"`. If Graphify 0.9.121 is absent, obtain consent and add `--install-graphify`; it uses an isolated uv tool environment, not raw pip in the Hermes environment.
 
 ## ZIP/local bootstrap alternative
 
